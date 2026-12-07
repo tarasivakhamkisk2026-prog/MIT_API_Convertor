@@ -23,10 +23,26 @@
 | Каталог книжок | Open Library API |
 | Розгортання | Ubuntu, systemd, Nginx, HTTPS |
 
-## Перший етап
+## Далі
 
-Реалізувати шлях від завантаження Markdown до отримання EPUB. Далі додати решту форматів, історію конвертацій, імпорт метаданих і захист API ключем.
+Додати решту форматів, історію конвертацій та імпорт метаданих.
 
 ## Перевірка API
 
 FastAPI працює на Oracle Cloud за Nginx із HTTPS. [`GET /health`](https://api.taras-ivakha.politechlinux.webuniverseua.com/health) повертає `200 OK` і `{"status":"ok"}`.
+
+## Markdown → EPUB
+
+- `POST /files` приймає поле `file` з Markdown у UTF-8 до 10 МіБ.
+- `POST /conversions` приймає `file_id` і `target_format: "epub"`.
+- `GET /conversions/{id}/result` повертає готовий EPUB.
+
+Цей етап підтримує текстовий Markdown. Для запуску потрібен [Pandoc](https://pandoc.org/installing.html) у `PATH` або шлях до нього в `PANDOC_BIN`. Робочі запити потребують `X-API-Key`.
+
+```powershell
+python -m pip install -r requirements.txt
+$env:MIT_API_KEY = 'local-test-key'
+python -m uvicorn app.main:app
+```
+
+В іншому терміналі встанови той самий `MIT_API_KEY` і запусти `python scripts/check_epub.py`. Скрипт завантажить тестовий Markdown, перевірить EPUB і збереже його в `data/check.epub`.
