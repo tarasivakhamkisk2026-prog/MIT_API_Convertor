@@ -3,6 +3,7 @@ import json
 import os
 from io import BytesIO
 from pathlib import Path
+from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -16,7 +17,7 @@ def main() -> None:
     args = parser.parse_args()
     key = os.environ.get("MIT_API_KEY")
     if not key:
-        parser.error("Задайте MIT_API_KEY.")
+        parser.error("Змінна MIT_API_KEY відсутня.")
 
     def request(path, *, data=None, content_type=None):
         headers = {"X-API-Key": key}
@@ -39,7 +40,19 @@ def main() -> None:
         _, document = request("/files", data=upload, content_type=f"multipart/form-data; boundary={boundary}")
         payload = json.dumps({"file_id": json.loads(document)["id"], "target_format": "epub"}).encode()
         _, conversion = request("/conversions", data=payload, content_type="application/json")
-        headers, book = request(f"/conversions/{json.loads(conversion)['id']}/result")
+        job_path = f"/conversions/{json.loads(conversion)['id']}"
+        deadline = monotonic() + 75
+        while monotonic() < deadline:
+            _, state = request(job_path)
+            job = json.loads(state)
+            if job["status"] == "completed":
+                break
+            if job["status"] == "failed":
+                raise ValueError(job["error"])
+            sleep(0.5)
+        else:
+            raise ValueError("Конвертація не завершилася вчасно.")
+        headers, book = request(f"{job_path}/result")
         if headers.get_content_type() != "application/epub+zip":
             raise ValueError("API повернув інший тип файла.")
         with ZipFile(BytesIO(book)) as epub:

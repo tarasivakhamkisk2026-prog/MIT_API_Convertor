@@ -1,47 +1,49 @@
-import logging
-from subprocess import CalledProcessError, TimeoutExpired
-from typing import Annotated
+from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Response
 
 from ..schemas import Conversion, ConversionRequest
-from ..storage import Storage, get_storage
+from ..storage import Conflict
+from .common import BINARY, TYPES, Limit, Offset, StorageDep, attachment
 
 router = APIRouter(prefix="/conversions", tags=["Конвертації"])
-logger = logging.getLogger(__name__)
-StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
-@router.post("", status_code=201, summary="Створити EPUB")
-def convert_markdown(request: ConversionRequest, storage: StorageDep) -> Conversion:
-    document = storage.get_document(request.file_id)
-    if document is None or not storage.source_path(document.id).is_file():
-        raise HTTPException(404, "Файл не знайдено")
-    try:
-        return storage.save_epub(document)
-    except FileNotFoundError as error:
-        raise HTTPException(503, "Pandoc недоступний") from error
-    except TimeoutExpired as error:
-        raise HTTPException(504, "Конвертація тривала понад 60 секунд") from error
-    except CalledProcessError as error:
-        logger.warning("Pandoc завершився з кодом %s", error.returncode)
-        raise HTTPException(500, "Не вдалося створити EPUB") from error
+@router.post("", status_code=202, summary="Поставити конвертацію в чергу")
+def create_conversion(request: ConversionRequest, storage: StorageDep) -> Conversion:
+    return storage.enqueue(request.file_id, request.target_format)
+
+
+@router.get("", summary="Переглянути історію конвертацій")
+def list_conversions(storage: StorageDep, limit: Limit = 50, offset: Offset = 0) -> list[Conversion]:
+    return storage.list_conversions(limit, offset)
+
+
+@router.get("/{conversion_id}", summary="Перевірити стан конвертації")
+def get_conversion(conversion_id: UUID, storage: StorageDep) -> Conversion:
+    return storage.get_conversion(conversion_id)
 
 
 @router.get(
-    "/{conversion_id}/result",
-    response_class=FileResponse,
-    responses={200: {"content": {"application/epub+zip": {"schema": {"type": "string", "format": "binary"}}}}},
-    summary="Завантажити EPUB",
+    "/{conversion_id}/result", response_class=Response, summary="Завантажити результат",
+    responses={200: {"content": {media_type: BINARY for media_type in TYPES.values()}}},
 )
-def download_epub(conversion_id: UUID, storage: StorageDep) -> FileResponse:
-    filename = storage.get_result_filename(conversion_id)
-    path = storage.result_path(conversion_id)
-    if not filename or not path.is_file():
-        raise HTTPException(404, "Результат не знайдено")
-    return FileResponse(
-        path, filename=filename, media_type="application/epub+zip",
-        headers={"Cache-Control": "private, no-store"},
-    )
+def download_result(conversion_id: UUID, storage: StorageDep) -> Response:
+    job = storage.get_conversion(conversion_id)
+    if job.status != "completed" or job.result_format is None:
+        raise Conflict("Результат конвертації ще недоступний")
+    document = storage.get_document(job.file_id)
+    filename = Path(document.filename).with_suffix(f".{job.result_format}").name
+    return attachment(storage.result_path(job.id, job.result_format), filename, job.result_format)
+
+
+@router.post("/{conversion_id}/retry", status_code=202, summary="Повторити невдалу конвертацію")
+def retry_conversion(conversion_id: UUID, storage: StorageDep) -> Conversion:
+    return storage.retry(conversion_id)
+
+
+@router.delete("/{conversion_id}", status_code=204, summary="Видалити завершену конвертацію")
+def delete_conversion(conversion_id: UUID, storage: StorageDep) -> Response:
+    storage.delete_conversion(conversion_id)
+    return Response(status_code=204)
