@@ -26,3 +26,7 @@
 ## Перший етап
 
 Реалізувати шлях від завантаження Markdown до отримання EPUB. Далі додати решту форматів, історію конвертацій, імпорт метаданих і захист API ключем.
+
+## Перевірка API
+
+FastAPI працює на Oracle Cloud за Nginx із HTTPS. [`GET /health`](https://api.taras-ivakha.politechlinux.webuniverseua.com/health) повертає `200 OK` і `{"status":"ok"}`.
