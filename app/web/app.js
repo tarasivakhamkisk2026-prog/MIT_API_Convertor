@@ -44,21 +44,34 @@ function notice(message, error = false) {
 function handle(action) {
   return async (event) => {
     event.preventDefault();
+    const source = event.currentTarget;
+    const control = event.submitter ?? (source.matches("button") ? source : null);
+    if (control?.getAttribute("aria-busy") === "true") return;
+    control?.setAttribute("aria-busy", "true");
     try {
-      await action(event.currentTarget);
+      await action(source);
     } catch (error) {
       notice(error.message, true);
+    } finally {
+      control?.removeAttribute("aria-busy");
     }
   };
 }
 
-function button(label, action) {
+function button(label, action, appearance = "secondary") {
   const element = document.createElement("button");
   element.type = "button";
-  element.className = "secondary";
+  element.className = appearance;
   element.textContent = label;
   element.onclick = handle(action);
   return element;
+}
+
+function emptyRow(text) {
+  const row = document.createElement("li");
+  row.className = "empty-state";
+  row.textContent = text;
+  return row;
 }
 
 async function download(path, filename) {
@@ -75,6 +88,7 @@ function showFile() {
   const file = selected();
   byId("file-actions").hidden = !file;
   byId("metadata-panel").hidden = !file;
+  byId("metadata-empty").hidden = Boolean(file);
   byId("books").replaceChildren();
   if (!file) return;
   const formats = file.format === "md" ? ["epub", "docx"] : ["epub", "md"];
@@ -93,33 +107,63 @@ async function refreshFiles(preferred = byId("files").value) {
 async function refreshJobs() {
   if (refreshing) await refreshing;
   refreshing = (async () => {
-    currentJobs = await json("/conversions");
+    const nextJobs = await json("/conversions");
+    if (byId("jobs").children.length && JSON.stringify(nextJobs) === JSON.stringify(currentJobs)) return;
+    const previousStates = new Map(currentJobs.map((job) => [job.id, job.status]));
+    currentJobs = nextJobs;
     const rows = currentJobs.map((job) => {
       const row = document.createElement("li");
+      row.className = "job-row";
+      row.classList.toggle("is-new", previousStates.get(job.id) !== job.status);
       const file = documents.find((item) => item.id === job.file_id);
       const name = file?.filename ?? job.file_id;
-      row.textContent = name + " → " + job.target_format.toUpperCase() + " · " + statuses[job.status];
-      if (job.error) row.append(" — " + job.error);
-      if (job.status === "completed") {
+
+      const info = document.createElement("div");
+      info.className = "job-info";
+      const title = document.createElement("div");
+      title.className = "job-name";
+      title.textContent = name;
+      const detail = document.createElement("div");
+      detail.className = "job-detail";
+      const source = file ? file.format.toUpperCase() + " → " : "";
+      detail.textContent = source + job.target_format.toUpperCase() + (job.result_format === "zip" ? " · ZIP" : "");
+      info.append(title, detail);
+      if (job.error) {
+        const error = document.createElement("div");
+        error.className = "job-detail job-error";
+        error.textContent = job.error;
+        info.append(error);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "job-actions";
+      const state = document.createElement("span");
+      state.className = "job-state";
+      state.dataset.state = job.status;
+      state.textContent = statuses[job.status];
+      actions.append(state);
+      if (job.status === "completed" && job.result_format) {
         const stem = name.replace(/\.[^.]+$/, "");
-        row.append(button("Скачати", () => download(jobUrl(job) + "/result", stem + "." + job.result_format)));
+        actions.append(button("Завантажити " + job.result_format.toUpperCase(),
+          () => download(jobUrl(job) + "/result", stem + "." + job.result_format)));
       }
       if (job.status === "failed") {
-        row.append(button("Повторити", async () => {
+        actions.append(button("Повторити", async () => {
           await request(jobUrl(job) + "/retry", { method: "POST" });
           await refreshJobs();
         }));
       }
       if (["completed", "failed"].includes(job.status)) {
-        row.append(button("Видалити", async () => {
+        actions.append(button("Видалити", async () => {
           if (!window.confirm("Видалити цю конвертацію?")) return;
           await request(jobUrl(job), { method: "DELETE" });
           await refreshJobs();
-        }));
+        }, "quiet danger"));
       }
+      row.append(info, actions);
       return row;
     });
-    byId("jobs").replaceChildren(...(rows.length ? rows : ["Конвертацій поки немає"]));
+    byId("jobs").replaceChildren(...(rows.length ? rows : [emptyRow("Конвертацій поки немає")]));
   })();
   try {
     await refreshing;
@@ -147,9 +191,41 @@ async function openWorkspace() {
 openWorkspace();
 window.addEventListener("hashchange", openWorkspace);
 
-byId("upload").onsubmit = handle(async (form) => {
+const uploadForm = byId("upload");
+const fileInput = uploadForm.elements.file;
+const dropzone = byId("dropzone");
+
+function showUpload() {
+  const file = fileInput.files[0];
+  byId("file-choice").textContent = file?.name ?? "Вибрати або перетягнути файл";
+  uploadForm.querySelector("button").disabled = !file;
+}
+
+fileInput.addEventListener("change", showUpload);
+dropzone.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  dropzone.classList.add("is-dragging");
+});
+dropzone.addEventListener("dragleave", (event) => {
+  if (!dropzone.contains(event.relatedTarget)) dropzone.classList.remove("is-dragging");
+});
+dropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dropzone.classList.remove("is-dragging");
+  const file = event.dataTransfer.files[0];
+  if (!file) return;
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  fileInput.files = transfer.files;
+  showUpload();
+});
+showUpload();
+
+uploadForm.onsubmit = handle(async (form) => {
   const uploaded = await json("/files", { method: "POST", data: new FormData(form) });
   form.reset();
+  showUpload();
   await refreshFiles(uploaded.id);
   notice("Файл додано");
 });
@@ -195,7 +271,7 @@ byId("search").onsubmit = handle(async (form) => {
     }));
     return item;
   });
-  byId("books").replaceChildren(...(list.length ? list : ["Збігів немає"]));
+  byId("books").replaceChildren(...(list.length ? list : [emptyRow("Збігів немає")]));
 });
 
 setInterval(() => {

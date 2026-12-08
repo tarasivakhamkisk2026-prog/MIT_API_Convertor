@@ -10,53 +10,74 @@
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-<main>
-  <header>
+<header class="site-header">
+  <div class="shell header-inner">
+    <a class="brand" href="./">
+      <span class="brand-icon" aria-hidden="true">⇄</span>
+      <span>MIT Convertor</span>
+    </a>
+    <a class="docs-link" href="/docs">Документація API <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main class="shell">
+  <div class="intro">
     <h1>Конвертер документів</h1>
-    <a href="/docs">Документація API</a>
-  </header>
-  <p id="notice" role="status"></p>
-  <div id="workspace" hidden>
-    <div class="columns">
-      <section>
+    <p>Markdown ↔ DOCX · Експорт в EPUB</p>
+  </div>
+  <p id="notice" class="notice" role="status"></p>
+  <div id="workspace" class="workspace" hidden>
+    <div class="workbench">
+      <section class="card">
         <h2>Документи</h2>
-        <form id="upload" class="row">
-          <label>Markdown або DOCX <input name="file" type="file" accept=".md,.markdown,.docx" required></label>
-          <button>Завантажити</button>
+        <form id="upload" class="upload-form">
+          <label id="dropzone" class="dropzone">
+            <input name="file" type="file" accept=".md,.markdown,.docx" aria-label="Вибір файла" required>
+            <span class="upload-icon" aria-hidden="true">↑</span>
+            <strong id="file-choice">Вибір файла</strong>
+            <span class="muted">Markdown або DOCX · до 10 МіБ</span>
+          </label>
+          <button class="secondary" type="submit" disabled>Завантажити</button>
         </form>
-        <label>Вибраний документ <select id="files"></select></label>
-        <div id="file-actions" hidden>
-          <div class="row actions">
-            <button id="original" type="button">Скачати оригінал</button>
-            <button id="delete-file" class="secondary" type="button">Видалити файл</button>
+        <div class="card-divider">
+          <label class="field">Вибраний документ <select id="files"></select></label>
+          <div id="file-actions" hidden>
+            <div class="row file-actions">
+              <button id="original" class="quiet" type="button">Завантажити оригінал</button>
+              <button id="delete-file" class="quiet danger" type="button">Видалити</button>
+            </div>
+            <form id="convert" class="row">
+              <label class="field">Вихідний формат <select id="formats" name="format"></select></label>
+              <button>Конвертувати</button>
+            </form>
           </div>
-          <form id="convert" class="row">
-            <label>Вихідний формат <select id="formats" name="format"></select></label>
-            <button>Конвертувати</button>
-          </form>
         </div>
       </section>
-      <section id="metadata-panel" hidden>
+      <section class="card card-metadata">
         <h2>Метадані</h2>
-        <form id="metadata">
-          <div class="fields">
-            <label>Назва <input name="title" maxlength="200"></label>
-            <label>Автор <input name="author" maxlength="200"></label>
-            <label>Мова <input name="language" placeholder="uk"></label>
-            <label>ISBN <input name="isbn" maxlength="13"></label>
+        <p id="metadata-empty" class="empty-state">Метадані доступні після завантаження документа.</p>
+        <div id="metadata-panel" hidden>
+          <form id="metadata">
+            <div class="fields">
+              <label class="field">Назва <input name="title" maxlength="200"></label>
+              <label class="field">Автор <input name="author" maxlength="200"></label>
+              <label class="field">Мова <input name="language" placeholder="uk"></label>
+              <label class="field">ISBN <input name="isbn" maxlength="13"></label>
+            </div>
+            <button class="secondary">Зберегти</button>
+          </form>
+          <div class="card-divider">
+            <form id="search" class="row">
+              <label class="field">Пошук в Open Library <input name="q" maxlength="200" placeholder="Назва або ISBN" required></label>
+              <button class="secondary">Знайти</button>
+            </form>
+            <ul id="books" class="books"></ul>
           </div>
-          <button>Зберегти</button>
-        </form>
-        <form id="search" class="row">
-          <label>Пошук в Open Library <input name="q" maxlength="200" placeholder="Назва або ISBN" required></label>
-          <button>Знайти</button>
-        </form>
-        <ul id="books"></ul>
+        </div>
       </section>
     </div>
-    <section>
+    <section class="card card-history">
       <h2>Конвертації</h2>
-      <ul id="jobs"></ul>
+      <ul id="jobs" class="jobs"></ul>
     </section>
   </div>
 </main>
