@@ -30,11 +30,10 @@
 ```powershell
 python -m pip install -r requirements.txt
 $env:MIT_API_KEY = '<ключ API>'
-python -m app.cli browser-link
 python -m uvicorn app.main:app
 ```
 
-Команда `browser-link` створює посилання доступу до вебінтерфейсу на 30 днів. Після відкриття посилання браузер отримує сесію автоматично. Swagger доступний на [`/docs`](http://127.0.0.1:8000/docs). Файли й база зберігаються в `data/` або в каталозі `MIT_DATA_DIR`.
+Вебінтерфейс доступний на [`/converter/`](http://127.0.0.1:8000/converter/). Гостьові файли й історія ізольовані між браузерами та зберігаються до 24 годин. Для приватного сховища є команда `python -m app.cli browser-link`. Swagger доступний на [`/docs`](http://127.0.0.1:8000/docs). Файли й база зберігаються в `data/` або в каталозі `MIT_DATA_DIR`.
 
 ## API і CLI
 

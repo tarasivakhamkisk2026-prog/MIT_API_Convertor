@@ -12,7 +12,10 @@ public_router = APIRouter(tags=["Службові"])
 public_router.include_router(health_router)
 public_router.include_router(version_router)
 
+data_router = APIRouter()
+data_router.include_router(files_router)
+data_router.include_router(conversions_router)
+data_router.include_router(catalog_router)
+
 api_router = APIRouter(dependencies=[Depends(require_api_key)])
-api_router.include_router(files_router)
-api_router.include_router(conversions_router)
-api_router.include_router(catalog_router)
+api_router.include_router(data_router)

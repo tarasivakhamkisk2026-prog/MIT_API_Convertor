@@ -4,6 +4,7 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from copy import copy
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -16,12 +17,17 @@ from .pandoc import FORMATS
 from .schemas import ArtifactFormat, Conversion, Document, Metadata, SourceFormat, TargetFormat
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
+GUEST_FILE_LIMIT = 8
+GUEST_JOB_LIMIT = 12
+TOTAL_GUEST_FILES = 64
+TOTAL_GUEST_JOBS = 80
+GUEST_RETENTION = timedelta(hours=24)
 logger = logging.getLogger(__name__)
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY, filename TEXT NOT NULL, size INTEGER NOT NULL,
-        format TEXT NOT NULL, metadata TEXT NOT NULL, created_at TEXT
+        format TEXT NOT NULL, metadata TEXT NOT NULL, created_at TEXT, workspace TEXT NOT NULL DEFAULT ''
     )""",
     """CREATE TABLE IF NOT EXISTS conversions (
         id TEXT PRIMARY KEY, file_id TEXT NOT NULL REFERENCES files(id), target_format TEXT NOT NULL,
@@ -31,7 +37,10 @@ SCHEMA = (
 )
 
 LEGACY_COLUMNS = {
-    "files": {"format": "TEXT NOT NULL DEFAULT 'md'", "metadata": "TEXT NOT NULL DEFAULT '{}'", "created_at": "TEXT"},
+    "files": {
+        "format": "TEXT NOT NULL DEFAULT 'md'", "metadata": "TEXT NOT NULL DEFAULT '{}'",
+        "created_at": "TEXT", "workspace": "TEXT NOT NULL DEFAULT ''",
+    },
     "conversions": {
         "status": "TEXT NOT NULL DEFAULT 'completed'", "metadata": "TEXT NOT NULL DEFAULT '{}'",
         "result_format": "TEXT DEFAULT 'epub'", "error": "TEXT",
@@ -49,6 +58,10 @@ class InvalidUpload(Exception):
 
 
 class Conflict(Exception):
+    pass
+
+
+class GuestLimit(Exception):
     pass
 
 
@@ -100,12 +113,18 @@ def _remove(path: Path) -> None:
 class Storage:
     def __init__(self, root: Path):
         self.root = root
+        self.workspace = ""
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.files = root / "files"
         self.results = root / "conversions"
         for directory in (self.files, self.results):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._initialize()
+
+    def for_workspace(self, workspace: str) -> "Storage":
+        scoped = copy(self)
+        scoped.workspace = workspace
+        return scoped
 
     @contextmanager
     def connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -128,6 +147,7 @@ class Storage:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS conversions_file ON conversions(file_id)")
             db.execute("CREATE INDEX IF NOT EXISTS conversions_queue ON conversions(status, created_at)")
+            db.execute("CREATE INDEX IF NOT EXISTS files_workspace ON files(workspace, created_at)")
 
     def source_path(self, document: Document) -> Path:
         return self.files / f"{document.id}.{document.format}"
@@ -156,9 +176,18 @@ class Storage:
             if source_format == "docx":
                 _check_docx(path)
             with self.connect(write=True) as db:
+                if self.workspace:
+                    counts = db.execute(
+                        "SELECT COUNT(*), COUNT(CASE WHEN workspace = ? THEN 1 END) FROM files",
+                        (self.workspace,),
+                    ).fetchone()
+                    if counts[0] >= TOTAL_GUEST_FILES or counts[1] >= GUEST_FILE_LIMIT:
+                        raise GuestLimit("Ліміт файлів у гостьовому сховищі вичерпано")
                 db.execute(
-                    "INSERT INTO files (id, filename, size, format, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (str(document.id), filename, document.size, source_format, "{}", document.created_at.isoformat()),
+                    """INSERT INTO files (id, filename, size, format, metadata, created_at, workspace)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (str(document.id), filename, document.size, source_format, "{}",
+                     document.created_at.isoformat(), self.workspace),
                 )
         except Exception:
             _remove(path)
@@ -167,10 +196,25 @@ class Storage:
 
     def list_documents(self, limit: int, offset: int) -> list[Document]:
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM files ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", (limit, offset))
+            rows = db.execute(
+                "SELECT * FROM files WHERE workspace = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (self.workspace, limit, offset),
+            )
             return [_document(row) for row in rows]
 
+    def _get_file(self, db: sqlite3.Connection, document_id: UUID) -> Document:
+        row = db.execute(
+            "SELECT * FROM files WHERE id = ? AND workspace = ?", (str(document_id), self.workspace),
+        ).fetchone()
+        if row is None:
+            raise NotFound("Файл не знайдено")
+        return _document(row)
+
     def get_document(self, document_id: UUID) -> Document:
+        with self.connect() as db:
+            return self._get_file(db, document_id)
+
+    def get_worker_document(self, document_id: UUID) -> Document:
         with self.connect() as db:
             row = db.execute("SELECT * FROM files WHERE id = ?", (str(document_id),)).fetchone()
             if row is None:
@@ -179,18 +223,21 @@ class Storage:
 
     def update_metadata(self, document_id: UUID, changes: Metadata) -> Document:
         with self.connect(write=True) as db:
-            row = db.execute("SELECT * FROM files WHERE id = ?", (str(document_id),)).fetchone()
-            if row is None:
-                raise NotFound("Файл не знайдено")
-            document = _document(row)
+            document = self._get_file(db, document_id)
             document.metadata = Metadata(**(document.metadata.model_dump() | changes.model_dump(exclude_unset=True)))
-            db.execute("UPDATE files SET metadata = ? WHERE id = ?", (document.metadata.model_dump_json(), str(document_id)))
+            db.execute(
+                "UPDATE files SET metadata = ? WHERE id = ? AND workspace = ?",
+                (document.metadata.model_dump_json(), str(document_id), self.workspace),
+            )
             return document
 
     def delete_document(self, document_id: UUID) -> None:
         try:
             with self.connect(write=True) as db:
-                row = db.execute("DELETE FROM files WHERE id = ? RETURNING *", (str(document_id),)).fetchone()
+                row = db.execute(
+                    "DELETE FROM files WHERE id = ? AND workspace = ? RETURNING *",
+                    (str(document_id), self.workspace),
+                ).fetchone()
                 if row is None:
                     raise NotFound("Файл не знайдено")
         except sqlite3.IntegrityError as error:
@@ -198,6 +245,20 @@ class Storage:
         _remove(self.source_path(_document(row)))
 
     def _enqueue(self, db: sqlite3.Connection, file_id: UUID, target: TargetFormat, metadata: Metadata) -> Conversion:
+        if self.workspace:
+            counts = db.execute(
+                """SELECT COUNT(*),
+                          COUNT(CASE WHEN files.workspace = :workspace THEN 1 END),
+                          COUNT(CASE WHEN status IN ('queued', 'running') THEN 1 END),
+                          COUNT(CASE WHEN files.workspace = :workspace AND status IN ('queued', 'running')
+                                     THEN 1 END)
+                   FROM conversions JOIN files ON conversions.file_id = files.id""",
+                {"workspace": self.workspace},
+            ).fetchone()
+            if counts[0] >= TOTAL_GUEST_JOBS or counts[1] >= GUEST_JOB_LIMIT:
+                raise GuestLimit("Ліміт гостьових конвертацій вичерпано")
+            if counts[2] >= 6 or counts[3] >= 2:
+                raise GuestLimit("Гостьова черга заповнена")
         created = _now()
         job = Conversion(id=uuid4(), file_id=file_id, target_format=target, metadata=metadata, created_at=created)
         db.execute(
@@ -209,10 +270,7 @@ class Storage:
 
     def enqueue(self, file_id: UUID, target: TargetFormat) -> Conversion:
         with self.connect(write=True) as db:
-            row = db.execute("SELECT * FROM files WHERE id = ?", (str(file_id),)).fetchone()
-            if row is None:
-                raise NotFound("Файл не знайдено")
-            document = _document(row)
+            document = self._get_file(db, file_id)
             if target not in FORMATS[document.format]:
                 raise UnsupportedConversion("Цей напрямок конвертації недоступний")
             return self._enqueue(db, file_id, target, document.metadata)
@@ -220,12 +278,19 @@ class Storage:
     def list_conversions(self, limit: int, offset: int) -> list[Conversion]:
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM conversions ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", (limit, offset)
+                """SELECT conversions.* FROM conversions JOIN files ON conversions.file_id = files.id
+                   WHERE files.workspace = ?
+                   ORDER BY conversions.created_at DESC, conversions.rowid DESC LIMIT ? OFFSET ?""",
+                (self.workspace, limit, offset),
             )
             return [_conversion(row) for row in rows]
 
     def _get_job(self, db: sqlite3.Connection, job_id: UUID) -> Conversion:
-        row = db.execute("SELECT * FROM conversions WHERE id = ?", (str(job_id),)).fetchone()
+        row = db.execute(
+            """SELECT conversions.* FROM conversions JOIN files ON conversions.file_id = files.id
+               WHERE conversions.id = ? AND files.workspace = ?""",
+            (str(job_id), self.workspace),
+        ).fetchone()
         if row is None:
             raise NotFound("Конвертацію не знайдено")
         return _conversion(row)
@@ -291,6 +356,29 @@ class Storage:
             )
 
 
+    def prune_guest_files(self) -> None:
+        cutoff = (datetime.now(UTC) - GUEST_RETENTION).isoformat()
+        paths = []
+        with self.connect(write=True) as db:
+            expired = db.execute(
+                """SELECT * FROM files WHERE workspace <> '' AND created_at < ? AND NOT EXISTS (
+                       SELECT 1 FROM conversions WHERE conversions.file_id = files.id
+                       AND status IN ('queued', 'running')
+                   ) LIMIT 64""", (cutoff,),
+            ).fetchall()
+            for row in expired:
+                results = db.execute(
+                    "DELETE FROM conversions WHERE file_id = ? RETURNING id, result_format", (row["id"],),
+                ).fetchall()
+                db.execute("DELETE FROM files WHERE id = ?", (row["id"],))
+                paths.append(self.source_path(_document(row)))
+                paths.extend(
+                    self.result_path(UUID(item["id"]), item["result_format"]) for item in results if item["result_format"]
+                )
+        for path in paths:
+            _remove(path)
+
+
 @cache
 def _storage(root: Path) -> Storage:
     return Storage(root)
@@ -298,3 +386,7 @@ def _storage(root: Path) -> Storage:
 
 def get_storage() -> Storage:
     return _storage(Path(os.environ.get("MIT_DATA_DIR", "data")).resolve())
+
+
+def get_guest_storage() -> Storage:
+    return _storage(get_storage().root / "guest")

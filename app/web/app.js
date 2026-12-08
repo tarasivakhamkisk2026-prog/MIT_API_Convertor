@@ -10,6 +10,7 @@ const statuses = {
 let documents = [];
 let currentJobs = [];
 let refreshing;
+let apiPrefix = "";
 const selected = () => documents.find((file) => file.id === byId("files").value);
 const fileUrl = (file) => "/files/" + file.id;
 const jobUrl = (job) => "/conversions/" + job.id;
@@ -21,13 +22,12 @@ async function request(path, { data, method = "GET" } = {}) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(data);
   }
-  const response = await fetch(path, { method, headers, body, cache: "no-store" });
+  const url = path.startsWith("/") ? apiPrefix + path : path;
+  const response = await fetch(url, { method, headers, body, cache: "no-store" });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
     const message = Array.isArray(detail) ? detail.map((item) => item.msg).join(", ") : detail;
-    const error = new Error(message || "HTTP " + response.status);
-    error.status = response.status;
-    throw error;
+    throw new Error(message || "HTTP " + response.status);
   }
   return response;
 }
@@ -178,13 +178,15 @@ async function openWorkspace() {
   byId("workspace").hidden = true;
   try {
     if (access !== null) await request("./session", { method: "POST", data: { access } });
+    const workspace = await json("./workspace", { method: "POST" });
+    apiPrefix = workspace.api_prefix;
+    byId("guest-note").hidden = !apiPrefix;
     await refreshFiles();
     await refreshJobs();
     byId("workspace").hidden = false;
     notice("");
   } catch (error) {
-    const text = error.status === 401 && access === null ? "Для входу потрібне посилання доступу." : error.message;
-    notice(text, true);
+    notice(error.message, true);
   }
 }
 

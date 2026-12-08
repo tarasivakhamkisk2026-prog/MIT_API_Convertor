@@ -1,20 +1,21 @@
 import logging
 import sqlite3
+from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from tempfile import TemporaryDirectory
 from threading import Event
-from pathlib import Path
+from time import monotonic
 
 from .pandoc import convert
 from .schemas import Conversion
-from .storage import Storage, get_storage
+from .storage import Storage, get_guest_storage, get_storage
 
 logger = logging.getLogger(__name__)
 
 
 def process(storage: Storage, job: Conversion) -> None:
     try:
-        document = storage.get_document(job.file_id)
+        document = storage.get_worker_document(job.file_id)
         source = storage.source_path(document)
         if not source.is_file():
             storage.fail(job.id, "Оригінал недоступний")
@@ -38,11 +39,21 @@ def process(storage: Storage, job: Conversion) -> None:
 
 
 def run(storage: Storage, stop: Event) -> None:
+    guest = get_guest_storage()
+    next_cleanup = 0.0
     while not stop.is_set():
         try:
+            now = monotonic()
+            if now >= next_cleanup:
+                next_cleanup = now + 60
+                guest.prune_guest_files()
             job = storage.claim()
             if job is not None:
                 process(storage, job)
+                continue
+            job = guest.claim()
+            if job is not None:
+                process(guest, job)
                 continue
         except sqlite3.OperationalError:
             logger.exception("Сховище тимчасово недоступне")

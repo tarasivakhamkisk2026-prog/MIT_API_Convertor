@@ -4,7 +4,13 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from ..storage import Storage, get_storage
+from ..storage import Storage, get_guest_storage, get_storage
+from .auth import require_guest_workspace
+
+
+def guest_storage(workspace: Annotated[str, Depends(require_guest_workspace)]) -> Storage:
+    return get_guest_storage().for_workspace(workspace)
+
 
 StorageDep = Annotated[Storage, Depends(get_storage)]
 Limit = Annotated[int, Query(ge=1, le=100)]
